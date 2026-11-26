@@ -1,0 +1,240 @@
+{% extends "base.html" %}
+{% block title %}现场核线 · 机房配线库{% endblock %}
+{% block content %}
+
+<section class="panel">
+  <h1>现场核线登记台</h1>
+  <p class="sub">
+    值班员在现场逐端口核查：每次选一个<b>现库端口</b>，登记实测到的对端（资产号 + 端口名）或报“未接线”。
+    同一端口再次提交即为<b>更正</b>。系统把由<b>现库链路</b>或<b>实测对端指认</b>直接或间接连起来的端口归为一组；
+    组内端口全部登记、且每根实测线两端互相指认时，才整组更新现库并清除该组登记，未就绪的组保留原接线。
+  </p>
+  <div class="rule-grid">
+    <div class="rule"><b>① 逐端口登记：</b>每次选一个现库端口，填实测对端或报未接线；待核登记可随时更正，修订号自动累加。</div>
+    <div class="rule"><b>② 自动分组：</b>现库现有链路与实测指认一起做并查集分组，更正导致拆组时按写入瞬间的现库重新核对。</div>
+    <div class="rule"><b>③ 整组入库条件：</b>组内无缺报、实测线两端互相指认、未接线端口无人指认；不满足则保留原接线并标出待查端口。</div>
+    <div class="rule"><b>④ 原子生效：</b>登记与触发的改线同一事务提交，接线没变的沿用原记录；写入失败整体回滚，登记与原接线不变。</div>
+  </div>
+</section>
+
+<section class="stats">
+  <div class="stat brand"><div class="num">{{ stats.report_total }}</div><div class="lbl">待核登记总数</div></div>
+  <div class="stat"><div class="num">{{ stats.reported_wired }}</div><div class="lbl">登记实测对端</div></div>
+  <div class="stat"><div class="num">{{ stats.reported_open }}</div><div class="lbl">登记未接线</div></div>
+  <div class="stat ok"><div class="num">{{ stats.group_ready }}</div><div class="lbl">本次可整组入库的组</div></div>
+  <div class="stat bad"><div class="num">{{ stats.group_pending }}</div><div class="lbl">待补报 / 说法不一致的组</div></div>
+</section>
+
+<section class="panel">
+  <h2>登记 / 更正一个端口</h2>
+  <form method="post" action="{{ url_for('web.field_report_form') }}" id="field-form">
+    <div class="form-grid">
+      <div class="field" style="min-width:260px;">
+        <label>现库端口（每次选一个）</label>
+        <select name="port_id" id="f-port" required>
+          <option value="">请选择端口…</option>
+          {% for p in port_options %}
+          <option value="{{ p.id }}"
+                  data-kind="{{ p.report_kind or '' }}"
+                  data-peer-asset="{{ p.peer_asset or '' }}"
+                  data-peer-port="{{ p.peer_port or '' }}">
+            {{ p.asset_no }} / {{ p.port_name }}{% if p.report_kind %}（已登记 v{{ p.revision }}）{% elif p.occupied %}（现库链路 #{{ p.occupied_link_id }}）{% else %}（空闲）{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field" style="min-width:180px;">
+        <label>现场核查结果</label>
+        <select name="kind" id="f-kind" required>
+          <option value="wired">查到接线 · 登记实测对端</option>
+          <option value="open">未接线</option>
+        </select>
+      </div>
+      <div class="field peer-field" id="peer-asset-field">
+        <label>对端设备资产号</label>
+        <input name="peer_asset" id="f-peer-asset" placeholder="如 ZC-HX-01">
+      </div>
+      <div class="field peer-field" id="peer-port-field">
+        <label>对端端口名</label>
+        <input name="peer_port" id="f-peer-port" placeholder="如 GE1/0/2">
+      </div>
+      <div class="field">
+        <label>值班员（可选）</label>
+        <input name="reporter" placeholder="姓名 / 工号">
+      </div>
+      <div class="field" style="flex:0 0 auto;">
+        <button class="btn" type="submit">提交登记并重新核对</button>
+      </div>
+    </div>
+    <p class="small mt8">提示：选择已登记端口会自动带出原内容，修改后提交即更正；报“未接线”时无需填对端。</p>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>待核分组（{{ groups|length }}）</h2>
+  {% if not groups %}
+  <p class="sub" style="padding:18px 0 8px;">当前没有任何待核登记。上方登记第一个端口后，这里会出现按现库链路与实测指认归并出的组。</p>
+  {% endif %}
+
+  {% for g in groups %}
+  <article class="link-card {{ 'restorable' if g.ready else 'blocked' }}">
+    <div class="link-card-head">
+      <span class="code-pill">组 #{{ loop.index }}</span>
+      <span class="link-title">{{ g.member_ids|length }} 个端口</span>
+      <span class="small">成员：
+        {% for p in g.ports %}<b>{{ p.asset_no }}/{{ p.port_name }}</b>{% if not loop.last %} · {% endif %}{% endfor %}
+      </span>
+      <span class="spacer" style="flex:1"></span>
+      {% if g.ready %}
+        <span class="badge badge-ok">报齐且互相指认 · 下次登记即整组入库</span>
+      {% else %}
+        <span class="badge badge-bad">待查 {{ g.check_port_ids|length }} 个端口 · 保留原接线</span>
+      {% endif %}
+    </div>
+
+    <div class="link-card-body">
+      <div class="table-wrap">
+        <table class="grid">
+          <thead>
+          <tr>
+            <th>现库端口</th><th>现库接线</th><th>现场登记（v修订）</th><th>实测对端解析</th><th style="width:230px;">快速更正</th>
+          </tr>
+          </thead>
+          <tbody>
+          {% for p in g.ports %}
+          <tr>
+            <td class="coord"><b>{{ p.asset_no }}/{{ p.port_name }}</b><div class="small">{{ p.device_name }}</div></td>
+            <td>
+              {% set ns = namespace(occ=none, peer_pid=none) %}
+              {% for lk in g.internal_links if lk.a_port_id == p.port_id or lk.b_port_id == p.port_id %}
+                {% set ns.occ = lk %}
+                {% set ns.peer_pid = lk.b_port_id if lk.a_port_id == p.port_id else lk.a_port_id %}
+              {% endfor %}
+              {% if ns.occ %}
+                <span class="badge badge-warn">现库链路 #{{ ns.occ.link_id }}</span>
+                <div class="small mono mt8">
+                  {% for q in g.ports if q.port_id == ns.peer_pid %}{{ q.asset_no }}/{{ q.port_name }}{% endfor %}
+                </div>
+              {% else %}
+                <span class="badge badge-muted">现库无接线</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if not p.report %}
+                <span class="badge badge-bad">缺报 · 待查</span>
+              {% elif p.report.kind == 'open' %}
+                <span class="badge badge-muted">报未接线</span>
+                <div class="small mt8">{{ p.report.reporter or '未署名' }} · v{{ p.report.revision }}</div>
+              {% else %}
+                <span class="badge badge-info">报接对端</span>
+                <div class="small mono mt8">{{ p.report.peer_asset }}/{{ p.report.peer_port }}</div>
+                <div class="small">{{ p.report.reporter or '未署名' }} · v{{ p.report.revision }}</div>
+              {% endif %}
+            </td>
+            <td>
+              {% if p.report and p.report.kind == 'wired' %}
+                {% if p.peer_resolved %}
+                  <span class="badge badge-ok">可解析 · 端口 #{{ p.peer_resolved }}</span>
+                {% else %}
+                  <span class="badge badge-bad">现库无此对端</span>
+                {% endif %}
+              {% else %}—{% endif %}
+            </td>
+            <td>
+              <form method="post" action="{{ url_for('web.field_report_form') }}" class="remark-form quick-fix">
+                <input type="hidden" name="port_id" value="{{ p.port_id }}">
+                <select name="kind" class="qf-kind" data-target="qf-peer-{{ p.port_id }}">
+                  <option value="wired" {% if p.report and p.report.kind == 'wired' %}selected{% endif %}>实测对端</option>
+                  <option value="open" {% if p.report and p.report.kind == 'open' %}selected{% endif %}>未接线</option>
+                </select>
+                <input name="peer_asset" class="qf-peer qf-peer-{{ p.port_id }}" placeholder="资产号"
+                       value="{{ p.report.peer_asset if p.report and p.report.kind == 'wired' else '' }}">
+                <input name="peer_port" class="qf-peer qf-peer-{{ p.port_id }}" placeholder="端口名"
+                       value="{{ p.report.peer_port if p.report and p.report.kind == 'wired' else '' }}">
+                <button class="btn btn-secondary btn-sm" type="submit">更正</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if g.measured_edges %}
+      <p class="small mt8">实测指认边：
+        {% for e in g.measured_edges %}
+          <span class="code-pill">{{ e.a_coord }} ↔ {{ e.b_coord }}</span>{% if not loop.last %} ，{% endif %}
+        {% endfor %}
+      </p>
+      {% endif %}
+
+      {% if g.ready %}
+        <div class="hint-reuse same mt8">
+          ✓ 本组全部端口已登记且实测线两端互相指认。下一次任意登记 / 更正提交时，本组将在同一事务内整组更新现库：
+          保留链路
+          {% if g.plan.keep %}#{{ g.plan.keep|map(attribute='link_id')|join('、#') }}{% else %}无{% endif %}，
+          拆除
+          {% if g.plan.delete %}#{{ g.plan.delete|map(attribute='link_id')|join('、#') }}{% else %}无{% endif %}，
+          新建 {{ g.plan.add|length }} 条，并清除本组登记。
+        </div>
+      {% else %}
+        <div class="reasons mt8">
+          <span class="title">待查问题（{{ g.issues|length }}）——本组保留原接线，暂不入库：</span>
+          <ul>
+            {% for it in g.issues %}<li>{{ it.text }}</li>{% endfor %}
+          </ul>
+          <div class="small mt8">待查端口：
+            {% for pid in g.check_port_ids %}
+              {% for q in g.ports if q.port_id == pid %}
+              <span class="code-pill">{{ q.asset_no }}/{{ q.port_name }}</span>{% if not loop.last %} 、{% endif %}
+              {% endfor %}
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</section>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    // 大表单：端口选择联动 + “未接线”时收起对端输入
+    var portSel = document.getElementById('f-port');
+    var kindSel = document.getElementById('f-kind');
+    var peerInputs = document.querySelectorAll('.peer-field');
+    function togglePeer() {
+      var open = kindSel.value === 'open';
+      peerInputs.forEach(function (el) {
+        el.style.display = open ? 'none' : '';
+        el.querySelectorAll('input').forEach(function (i) { i.required = !open; });
+      });
+    }
+    kindSel.addEventListener('change', togglePeer);
+    portSel.addEventListener('change', function () {
+      var opt = portSel.options[portSel.selectedIndex];
+      if (!opt || !opt.dataset.kind) return;
+      kindSel.value = opt.dataset.kind;
+      document.getElementById('f-peer-asset').value = opt.dataset.peerAsset || '';
+      document.getElementById('f-peer-port').value = opt.dataset.peerPort || '';
+      togglePeer();
+    });
+    togglePeer();
+
+    // 组内快速更正表单的联动
+    document.querySelectorAll('.qf-kind').forEach(function (sel) {
+      function sync() {
+        var open = sel.value === 'open';
+        document.querySelectorAll('.' + sel.dataset.target).forEach(function (i) {
+          i.style.display = open ? 'none' : '';
+        });
+      }
+      sel.addEventListener('change', sync);
+      sync();
+    });
+  })();
+</script>
+{% endblock %}

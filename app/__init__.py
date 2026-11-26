@@ -43,6 +43,16 @@ def create_app(config: dict | None = None) -> Flask:
 
         ensure_seed(app.config["LIVE_DB"], app.config["BACKUP_DB"])
 
+    # 幂等执行建表脚本：老版本数据库缺少现场核线表 / 触发器时自动补齐
+    from .db import connect, init_schema
+
+    for db_path in (app.config["LIVE_DB"], app.config["BACKUP_DB"]):
+        _conn = connect(db_path)
+        try:
+            init_schema(_conn)
+        finally:
+            _conn.close()
+
     from .routes import bp
 
     app.register_blueprint(bp)

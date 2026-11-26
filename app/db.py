@@ -78,19 +78,37 @@ BEGIN
     THEN RAISE(ABORT, 'PORT_ALREADY_OCCUPIED')
     END;
 END;
+
+-- 现场核线登记：每个现库端口至多一条待核登记，可反复更正（revision 递增）。
+-- kind='wired' 时记录实测对端坐标（资产号+端口名）；kind='open' 表示现场报未接线。
+-- 外键约束保证端口记录被删除时不会留下悬空登记。
+CREATE TABLE IF NOT EXISTS field_reports (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    port_id    INTEGER NOT NULL UNIQUE REFERENCES ports(id),
+    kind       TEXT    NOT NULL CHECK (kind IN ('wired', 'open')),
+    peer_asset TEXT,
+    peer_port  TEXT,
+    reporter   TEXT,
+    revision   INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_field_reports_port ON field_reports(port_id);
 """
 
 
-def connect(path: PathLike) -> sqlite3.Connection:
+def connect(path: PathLike, *, factory: type[sqlite3.Connection] = sqlite3.Connection) -> sqlite3.Connection:
     """打开一个配置好的 SQLite 连接。
 
     isolation_level=None 使用自动提交模式；需要事务时显式执行
     BEGIN IMMEDIATE，以便确认操作拿到写锁并读到最新已提交数据。
+    ``factory`` 供测试注入带故障注入的连接子类。
     """
     path = os.fspath(path)
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30, isolation_level=None)
+    conn = sqlite3.connect(path, timeout=30, isolation_level=None, factory=factory)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")

@@ -12,7 +12,7 @@ from flask import (
     url_for,
 )
 
-from . import core
+from . import core, field
 from .tokens import dump_token, load_token, make_serializer
 
 bp = Blueprint("web", __name__)
@@ -246,6 +246,79 @@ def live_port_remark(port_id: int):
     return redirect(url_for("web.live_page"))
 
 
+# ===========================================================================
+# 现场核线（HTML 工作流）
+# ===========================================================================
+@bp.get("/field")
+def field_page():
+    _, live = _dbs()
+    evaluation = field.evaluate_field(live)
+    port_options = field.list_port_options(live)
+    return render_template(
+        "field.html",
+        groups=evaluation["groups"],
+        stats=evaluation["stats"],
+        port_options=port_options,
+    )
+
+
+@bp.post("/field/reports")
+def field_report_form():
+    form = request.form
+    try:
+        port_id = int(form.get("port_id") or 0)
+    except ValueError:
+        port_id = 0
+    kind = form.get("kind", "")
+    result = field.submit_field_report(
+        current_app.config["LIVE_DB"],
+        port_id=port_id,
+        kind=kind,
+        peer_asset=form.get("peer_asset"),
+        peer_port=form.get("peer_port"),
+        reporter=form.get("reporter"),
+    )
+    if not result["ok"]:
+        for e in result.get("errors", ["登记失败"]):
+            flash(e, "error")
+        return redirect(url_for("web.field_page"))
+
+    if result["action"] == "created":
+        flash(f"已登记端口 #{port_id} 的现场核查结果（第 {result['revision']} 版），并按当前现库重新核对。", "ok")
+    else:
+        flash(f"端口 #{port_id} 的登记已更正为第 {result['revision']} 版，并按当前现库重新核对。", "ok")
+
+    for grp in result["applied_groups"]:
+        parts = []
+        if grp["kept"]:
+            parts.append("沿用原链路 " + "、".join(f"#{x['link_id']}" for x in grp["kept"]))
+        if grp["deleted"]:
+            parts.append("拆除 " + "、".join(f"#{x['link_id']}" for x in grp["deleted"]))
+        if grp["added"]:
+            parts.append("新登记入库 " + "、".join(f"#{x['new_id']}" for x in grp["added"]))
+        coords = "、".join(
+            field.coord_of_port(result["evaluation"]["ports"], pid)
+            for pid in grp["group_ports"]
+        )
+        flash(
+            f"组（{coords}）已报齐且两端互相指认，整组更新现库并清除登记："
+            + ("；".join(parts) if parts else "接线无变化"),
+            "ok",
+        )
+
+    pending = [g for g in result["evaluation"]["groups"] if not g["ready"]]
+    if pending and not result["applied_groups"]:
+        check = sorted({pid for g in pending for pid in g["check_port_ids"]})
+        names = "、".join(
+            result["evaluation"]["ports"][pid]["asset_no"]
+            + "/"
+            + result["evaluation"]["ports"][pid]["port_name"]
+            for pid in check
+        )
+        flash(f"暂无组满足整组入库条件，原接线保留。待查端口：{names}", "warn")
+    return redirect(url_for("web.field_page"))
+
+
 @bp.post("/demo/reseed")
 def demo_reseed():
     from .seed import seed_demo
@@ -400,6 +473,64 @@ def api_live_port_update(port_id: int):
         current_app.config["LIVE_DB"], port_id, data.get("remark", "")
     )
     return jsonify(result), (200 if result["ok"] else result.get("status", 404))
+
+
+# ===========================================================================
+# 现场核线 JSON API（语义与页面一致）
+# ===========================================================================
+@bp.get("/api/field/groups")
+def api_field_groups():
+    _, live = _dbs()
+    evaluation = field.evaluate_field(live)
+    # ports 全量明细对 API 调用方意义不大，精简为组视图 + 统计
+    return jsonify(
+        {
+            "ok": True,
+            "stats": evaluation["stats"],
+            "groups": evaluation["groups"],
+        }
+    )
+
+
+@bp.get("/api/field/reports")
+def api_field_reports():
+    _, live = _dbs()
+    rows = live.execute(
+        """
+        SELECT fr.*, d.asset_no, p.port_name
+        FROM field_reports fr
+        JOIN ports p ON p.id=fr.port_id
+        JOIN devices d ON d.id=p.device_id
+        ORDER BY fr.id
+        """
+    ).fetchall()
+    return jsonify({"ok": True, "items": [dict(r) for r in rows]})
+
+
+@bp.post("/api/field/reports")
+def api_field_report_create():
+    data = request.get_json(silent=True) or {}
+    result = field.submit_field_report(
+        current_app.config["LIVE_DB"],
+        port_id=data.get("port_id"),
+        kind=data.get("kind", ""),
+        peer_asset=data.get("peer_asset") or data.get("peer_asset_no"),
+        peer_port=data.get("peer_port") or data.get("peer_port_name"),
+        reporter=data.get("reporter"),
+    )
+    if not result["ok"]:
+        return jsonify(result), result.get("status", 400)
+    return jsonify(
+        {
+            "ok": True,
+            "action": result["action"],
+            "revision": result["revision"],
+            "applied_count": result["applied_count"],
+            "applied_groups": result["applied_groups"],
+            "stats": result["evaluation"]["stats"],
+            "groups": result["evaluation"]["groups"],
+        }
+    )
 
 
 @bp.post("/api/demo/reseed")

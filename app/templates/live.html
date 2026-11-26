@@ -2,6 +2,20 @@
 {% block title %}现库链路与端口 · 机房配线库{% endblock %}
 {% block content %}
 
+<section class="panel" style="border-color:var(--ok-line);background:var(--ok-bg);">
+  <div class="toolbar" style="margin:0;">
+    <div>
+      <h2 style="margin-bottom:4px;">🧭 现场核线入口</h2>
+      <p class="small" style="margin:0;max-width:760px;">
+        值班员逐端口登记现场实测对端或“未接线”，系统按现库链路与实测指认自动分组；
+        组内报齐且两端互相指认才整组更新现库，缺报或说法不一致的组保留原接线并标出待查端口，待核登记可随时更正。
+      </p>
+    </div>
+    <span class="spacer"></span>
+    <a class="btn btn-ok" href="{{ url_for('web.field_page') }}">进入现场核线登记台 →</a>
+  </div>
+</section>
+
 <section class="panel">
   <h1>现库写入工作台</h1>
   <p class="sub">
